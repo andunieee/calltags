@@ -6,6 +6,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.provider.CallLog.Calls
+import com.calltags.app.extensions.levenshtein
 import com.calltags.app.models.CallLabel
 import com.calltags.app.models.CallerHistory
 import com.calltags.app.models.HourRange
@@ -40,6 +41,7 @@ class CallHistoryDb private constructor(context: Context) :
         private const val DIALPAD_SCAN_LIMIT = 1000
         private const val SUFFIX_MATCH_MIN_LENGTH = 7
         private const val SUFFIX_MATCH_LENGTH = 8
+        private const val SUGGESTION_MAX_DISTANCE = 3
         private const val RECENT_MILLIS = 30L * 24 * 60 * 60 * 1000
 
         // [suffixOf] in SQL, for the digits column of calls
@@ -60,6 +62,13 @@ class CallHistoryDb private constructor(context: Context) :
         // otherwise "topic 2" would match every number containing a 2
         fun looksLikeNumber(query: String) =
             query.any { it.isDigit() } && query.all { it.isDigit() || it in "+-() ./*#" }
+
+        /** The label in a query wrapped in quotes, which only matches calls with exactly that label. */
+        fun exactLabelOf(query: String): String? {
+            val q = query.trim()
+            if (q.length < 2 || !q.startsWith('"') || !q.endsWith('"')) return null
+            return q.substring(1, q.length - 1).trim().ifEmpty { null }
+        }
 
         // for full numbers only the last digits matter, so country/area prefixes don't get in the way
         private fun suffixOf(digits: String) =
@@ -180,14 +189,18 @@ class CallHistoryDb private constructor(context: Context) :
 
     /**
      * Calls matching [query] on the number, the cached name or any of their labels, newest first.
-     * An empty query returns the latest calls.
+     * An empty query returns the latest calls, a quoted one only the calls with exactly that label.
      */
     fun search(query: String, limit: Int = DEFAULT_LIMIT, labeledOnly: Boolean = false): List<LoggedCall> {
         val q = query.trim()
         val conditions = ArrayList<String>()
         val args = ArrayList<String>()
 
-        if (q.isNotEmpty()) {
+        val exactLabel = exactLabelOf(q)
+        if (exactLabel != null) {
+            conditions += "c.id IN (SELECT call_id FROM labels WHERE label = ?)"
+            args += exactLabel
+        } else if (q.isNotEmpty()) {
             val like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             val match = StringBuilder()
             match.append("c.id IN (SELECT call_id FROM labels WHERE label LIKE ? ESCAPE '\\')")
@@ -373,6 +386,23 @@ class CallHistoryDb private constructor(context: Context) :
         readableDatabase.rawQuery("SELECT label FROM labels GROUP BY label ORDER BY COUNT(*) DESC, label", null).use {
             buildList { while (it.moveToNext()) add(it.getString(0)) }
         }
+
+    /**
+     * Labels to narrow a search for [query] down to, when one is exactly it and others contain it or, for longer
+     * queries, are close to it: that one first, then the rest by edit distance. Empty otherwise.
+     */
+    fun getLabelSuggestions(query: String): List<String> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty() || exactLabelOf(q) != null) return emptyList()
+        val matching = getAllLabels()
+            .map { it to it.lowercase().levenshtein(q) }
+            .filter { (label, distance) ->
+                label.contains(q, ignoreCase = true) ||
+                    q.length > SUGGESTION_MAX_DISTANCE && distance <= SUGGESTION_MAX_DISTANCE
+            }
+        if (matching.size < 2 || matching.none { (_, distance) -> distance == 0 }) return emptyList()
+        return matching.sortedBy { (_, distance) -> distance }.map { (label, _) -> label }
+    }
 
     fun addLabel(callId: Long, label: String, isNumberLabel: Boolean = true) {
         val clean = label.trim()

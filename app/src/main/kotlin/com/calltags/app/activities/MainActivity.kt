@@ -3,6 +3,7 @@ package com.calltags.app.activities
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +18,7 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.isVisible
+import com.google.android.material.chip.Chip
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayout
 import com.calltags.app.R
@@ -28,6 +30,7 @@ import com.calltags.app.extensions.applyColorFilter
 import com.calltags.app.extensions.darkenColor
 import com.calltags.app.extensions.getColoredDrawableWithColor
 import com.calltags.app.extensions.getContrastColor
+import com.calltags.app.extensions.getNumberLabelColor
 import com.calltags.app.extensions.getProperBackgroundColor
 import com.calltags.app.extensions.getProperPrimaryColor
 import com.calltags.app.extensions.getProperTextColor
@@ -539,9 +542,11 @@ class MainActivity : SimpleActivity() {
             val calls = db.search(query, labeledOnly = labeledOnly).filter { call ->
                 query.isNotBlank() || call.numberLabels.none { properties[it.lowercase()]?.hide == true }
             }
+            val suggestions = db.getLabelSuggestions(query)
             runOnUiThread {
                 if (generation == historyQueryGeneration && !isDestroyed) {
                     showHistory(query, labeledOnly, calls, properties)
+                    showLabelSuggestions(suggestions, properties)
                 }
             }
         }
@@ -560,7 +565,14 @@ class MainActivity : SimpleActivity() {
         historyQuery = query
         historyLabeledOnly = labeledOnly
         val needle = query.trim()
-        historyAdapter.highlight = { label -> needle.isNotEmpty() && label.contains(needle, ignoreCase = true) }
+        val exactLabel = CallHistoryDb.exactLabelOf(needle)
+        historyAdapter.highlight = { label ->
+            if (exactLabel != null) {
+                label.equals(exactLabel, ignoreCase = true)
+            } else {
+                needle.isNotEmpty() && label.contains(needle, ignoreCase = true)
+            }
+        }
         historyAdapter.submitList(calls) {
             if (queryChanged || propertiesChanged) {
                 historyAdapter.notifyItemRangeChanged(0, historyAdapter.itemCount)
@@ -575,6 +587,29 @@ class MainActivity : SimpleActivity() {
                 else -> R.string.no_previous_calls
             }
         )
+    }
+
+    private fun showLabelSuggestions(labels: List<String>, properties: Map<String, LabelProperties>) {
+        val textColor = getProperTextColor()
+        binding.historySuggestionsHolder.isVisible = labels.isNotEmpty()
+        binding.historySuggestionsHolder.scrollTo(0, 0)
+        binding.historySuggestions.removeAllViews()
+        labels.forEach { label ->
+            binding.historySuggestions.addView(Chip(this).apply {
+                text = label
+                setEnsureMinTouchTargetSize(false)
+                setTextColor(textColor)
+                chipBackgroundColor = ColorStateList.valueOf(
+                    getNumberLabelColor(properties[label.lowercase()]).adjustAlpha(SUGGESTION_CHIP_ALPHA)
+                )
+                chipStrokeWidth = 0f
+                setOnClickListener {
+                    val exact = "\"$label\""
+                    binding.historySearch.setText(exact)
+                    binding.historySearch.setSelection(exact.length)
+                }
+            })
+        }
     }
 
     // endregion
@@ -625,5 +660,6 @@ class MainActivity : SimpleActivity() {
         private const val CLEAR_INPUT_DELAY_MS = 1000L
         private const val MIN_DIGITS_FOR_DIALPAD_SEARCH = 2
         private const val DIALPAD_KEY_ALPHA = 20
+        private const val SUGGESTION_CHIP_ALPHA = 0.22f
     }
 }
